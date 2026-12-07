@@ -1,0 +1,10 @@
+node_modules/
+dist/
+data/
+.env
+*.log
+backups/
+*.bbk
+shop-data/
+.claude/settings.local.json
+.DS_Store
