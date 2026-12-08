@@ -1,0 +1,29 @@
+{
+  "appId": "com.boutiquebilling.desktop",
+  "productName": "Boutique Billing",
+  "electronVersion": "45.6.1",
+  "directories": {
+    "app": "desktop-build",
+    "output": "release"
+  },
+  "files": [
+    "**/*"
+  ],
+  "asar": false,
+  "npmRebuild": false,
+  "win": {
+    "target": [
+      "nsis"
+    ],
+    "icon": "desktop/icon.png",
+    "artifactName": "BoutiqueBilling-Windows-portable-${version}.${ext}"
+  },
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false,
+    "createDesktopShortcut": "always",
+    "deleteAppDataOnUninstall": false,
+    "shortcutName": "Boutique Billing",
+    "artifactName": "BoutiqueBilling-Setup-${version}.${ext}"
+  }
+}

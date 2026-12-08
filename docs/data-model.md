@@ -29,7 +29,7 @@ Companion to [functional-spec.md](functional-spec.md). Database: Postgres.
 ## Staying fast with large data
 
 - `variant.stock` holds current stock, updated by a database trigger on each `stock_movement`.
-- `sales_day`, `sales_day_payment` and `sales_day_item` hold daily totals, updated in the bill's transaction.
+- `sales_day` and `sales_day_item` hold daily totals, updated in the bill's transaction.
 - Screens load one page at a time (60 products, 50 bills).
 - Searches use exact matches or ranges so indexes work under row-level security.
 - `node scripts/load-test.ts <folder>` loads 1 lakh variants, 10 lakh customers and 5 lakh bills and times them.
@@ -44,15 +44,15 @@ The server does all of this in a single transaction:
 4. Take the next number from `invoice_counter`.
 5. Insert `bill`, `bill_line`, `payment` and `stock_movement`.
 
-## Later releases
+## Returns, stitching and administration
 
-| Table | Main fields |
+| Table | Purpose |
 |---|---|
-| `return_note` | bill_id, credit_note_no, reason, total, tax amounts |
-| `return_line` | return_note_id, bill_line_id, quantity, resalable |
-| `stitching_order` | customer_id, garment_type, status, instructions, charge, due_date |
-| `stitching_measurement` | stitching_order_id, field, value, unit |
-| `stitching_extra` | stitching_order_id, name, charge |
-| `measurement_template` | garment_type, fields |
+| `return_note`, `return_line` | Credit notes; a note kept as store credit has a balance |
+| `doc_counter` | Credit note numbering |
+| `stitching_order` | Order, measurements, extras, status, final bill |
+| `measurement_template` | Measurement names per garment |
+| `platform_admin`, `admin_session` | Online administrator |
 
-`payment` will also link to returns (refunds) and stitching orders (advances). GST treatment of advances and stitching charges needs the accountant's advice before release 3.
+`payment` also links to stitching orders (advances) and returns (refunds). Methods `credit` and `advance`
+move no money, so money reports count only cash, UPI and card. Schema files are in `server/db/migrations`.

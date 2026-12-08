@@ -37,7 +37,8 @@ test('a backup restores every record, and bad files restore nothing', async () =
       (select jsonb_agg(to_jsonb(v) order by v.id) from variant v) as variants,
       (select jsonb_agg(to_jsonb(b) order by b.id) from bill b) as bills,
       (select jsonb_agg(to_jsonb(c) order by c.id) from customer c) as customers,
-      (select jsonb_agg(to_jsonb(d) order by d.boutique_id, d.day) from sales_day d) as days`);
+      (select jsonb_agg(to_jsonb(d) order by d.boutique_id, d.day) from sales_day d) as days,
+      (select jsonb_agg(to_jsonb(t) order by t.id) from tax_rule t) as taxes`);
 
   const target = await openDb(process.env.TEST_RESTORE_URL);
   await assert.rejects(restore(target, file, 'not-the-password'), /Wrong backup password/);

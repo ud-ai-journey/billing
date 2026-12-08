@@ -1,46 +1,59 @@
 # Boutique Billing
 
-Billing and stock for a boutique: products, barcode labels, GST invoices, customers and daily figures.
-Everything runs and stays on one computer. No accounts or database server are needed.
+Billing, stock, returns, stitching and reports for a boutique, in plain language. One codebase, two apps:
 
-## Windows counter PC
+| | Offline app | Online app |
+|---|---|---|
+| What it is | Windows desktop program | Website for many shops |
+| Where data lives | On the shop's PC, plus JSON copies | Hosted Postgres |
+| Internet | Not needed | Needed |
+| Set up by | The shop, on first run | The software administrator |
 
-1. Install Node.js 24 from nodejs.org.
-2. Download this project and double-click `start-windows.bat`.
-3. The first time, it asks for the boutique name and an owner login.
+The two do not sync with each other.
 
-Keep the black window open while billing. Then fill in Settings: address, GSTIN and GST rates.
+- [User guide](docs/user-guide.md) for shop staff
+- [Handover checklist](docs/handover.md) before giving it to a client
+- [Online hosting](docs/hosting.md)
+- [Data model](docs/data-model.md)
 
-## Your data
+## See it
 
-| Folder | What it is |
-|---|---|
-| `data/` | The working records. Do not edit or delete. |
-| `shop-data/<date>/` | Readable JSON copies, refreshed every 10 minutes after changes, 30 days kept. |
-
-Both are on the same disk, so copy `shop-data` to a pen drive or another computer regularly.
-To save copies straight into a synced folder, set `COPY_DIR` in `.env`.
-
-To recover: stop the app, rename `data` to `data-old`, then run:
+Opens the desktop app with a demo shop (sign in as `owner`; password in `server/seed.ts`):
 
 ```bash
-npm run restore-copy -- shop-data/2026-12-07
+npm run demo
 ```
 
-## Developing
+Opens it as a brand-new shop, with first-run setup:
+
+```bash
+npm run desktop
+```
+
+## Build for Windows
+
+On GitHub, the "Test and build the Windows installer" action produces `BoutiqueBilling-Setup-<version>.exe`.
+On a Mac without Rosetta, build the portable zip instead:
+
+```bash
+npm run dist:windows-zip
+```
+
+## Develop
+
+Needs Node 24.
 
 ```bash
 npm install
 ```
 
 ```bash
-npm run seed
+npm test
 ```
 
 ```bash
-npm start
+npm run test:postgres
 ```
 
-`npm run seed` adds demo data; its logins are in `server/seed.ts`. Never use it for a real shop. Tests: `npm test`.
-
-An optional hosted setup is described in [docs/hosting.md](docs/hosting.md).
+Layout: `server/modules` (business rules), `server/db/migrations` (database; never edit a released file, add one),
+`web/src` (screens), `desktop` (offline app shell), `scripts`, `test`.

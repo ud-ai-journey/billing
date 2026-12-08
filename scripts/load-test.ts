@@ -3,8 +3,8 @@
 import { inBoutique, openDb, rows, type Tx } from '../server/db/db.ts';
 import { completeBill, getBill, listBills } from '../server/modules/billing.ts';
 import { listVariants } from '../server/modules/catalog.ts';
-import { customerBills, searchCustomers } from '../server/modules/customers.ts';
-import { summary } from '../server/modules/reports.ts';
+import { customerBills, listCustomers, searchCustomers } from '../server/modules/customers.ts';
+import { runReport, summary } from '../server/modules/reports.ts';
 import { createBoutique } from '../server/seed.ts';
 
 const dir = process.argv[2];
@@ -54,6 +54,12 @@ if (!(await rows(db, 'select 1 from boutique')).length) {
     insert into payment (boutique_id, bill_id, method, amount) select :shop, id, 'upi', 100000 from bill;
     insert into stock_movement (boutique_id, variant_id, quantity_change, kind, reference_id, created_by)
     select :shop, variant_id, -quantity, 'sale', bill_id, :user from bill_line`);
+  await step('daily totals', `
+    insert into sales_day (boutique_id, day, bills, sales, pieces)
+    select :shop, (created_at at time zone 'Asia/Kolkata')::date, count(*), sum(total), count(*) from bill group by 2;
+    insert into sales_day_item (boutique_id, day, variant_id, description, quantity)
+    select :shop, (b.created_at at time zone 'Asia/Kolkata')::date, l.variant_id, min(l.description), sum(l.quantity)
+      from bill_line l join bill b on b.id = l.bill_id group by 2, 3`);
   await step('statistics', 'analyze');
 }
 
@@ -73,15 +79,17 @@ async function time(label: string, work: (tx: Tx) => Promise<unknown>) {
 }
 
 console.log('');
-await time('Scan a barcode', (tx) => listVariants(tx, sample.barcode));
-await time('Search products by name', (tx) => listVariants(tx, 'georgette lehenga 12'));
-await time('Open the products list', (tx) => listVariants(tx, ''));
+await time('Scan a barcode', (tx) => listVariants(tx, owner, sample.barcode));
+await time('Search products by name', (tx) => listVariants(tx, owner, 'georgette lehenga 12'));
+await time('Open the products list', (tx) => listVariants(tx, owner, ''));
 await time('Find customer by mobile prefix', (tx) => searchCustomers(tx, sample.mobile.slice(0, 7)));
 await time("A customer's previous orders", (tx) => customerBills(tx, sample.customer_id));
 await time('Open the bills list', (tx) => listBills(tx, ''));
 await time('Search bills by mobile', (tx) => listBills(tx, sample.mobile));
 await time('Search bills by invoice number', (tx) => listBills(tx, sample.invoice_no));
 await time('Open one invoice', (tx) => getBill(tx, sample.id));
+await time('Open the customer list', (tx) => listCustomers(tx, ''));
+await time('Day-by-day report, one year', (tx) => runReport(tx, owner, 'daily', '2026-01-01', '2026-12-31'));
 await time('Save a new bill', (tx) =>
   completeBill(tx, owner, {
     requestKey: crypto.randomUUID(),
@@ -90,6 +98,6 @@ await time('Save a new bill', (tx) =>
     payments: [{ method: 'cash', amount: 99900 }],
   }),
 );
-await time('Home page, today', (tx) => summary(tx, owner, 'today'));
-await time('Home page, this year', (tx) => summary(tx, owner, 'year'));
+await time('Home page, today', (tx) => summary(tx, owner));
+await time('Home page, one year', (tx) => summary(tx, owner, new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10), new Date().toISOString().slice(0, 10)));
 await db.close();

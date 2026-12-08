@@ -1,0 +1,10 @@
+node_modules
+dist
+data
+shop-data
+backups
+release
+desktop-build
+.env
+*.bbk
+.git

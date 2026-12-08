@@ -263,7 +263,6 @@ end $$;
 
 -- Sign-in and upgrade records are for the server's own login only.
 alter table session enable row level security;
-alter table schema_applied enable row level security;
 
 -- Some providers (Supabase) publish the public schema through their own web API. Shut that off.
 do $$
