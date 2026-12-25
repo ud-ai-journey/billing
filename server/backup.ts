@@ -2,18 +2,21 @@
 // File: "BBK1" | salt (16) | iv (12) | AES-256-GCM(gzip(lines)) | tag (16)
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { appendFile, mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { rows, type Db, type Tx } from './db/db.ts';
+import { AppError } from './modules/common.ts';
 
 // Parents before children. Sign-in sessions are deliberately left out.
 export const TABLES = [
   'boutique', 'app_user', 'customer', 'tax_rule', 'product', 'variant', 'stock_movement', 'invoice_counter',
-  'bill', 'bill_line', 'payment', 'audit_log', 'sales_day', 'sales_day_payment', 'sales_day_item',
+  'bill', 'measurement_template', 'stitching_order', 'bill_line', 'return_note', 'return_line', 'payment',
+  'doc_counter', 'audit_log', 'sales_day', 'sales_day_item', 'platform_admin',
 ];
 const MAGIC = Buffer.from('BBK1');
 const NAME = /^billing-.*\.bbk$/;
@@ -143,6 +146,30 @@ export async function insert(tx: Tx, table: string, json: string[]) {
 export async function lastBackup(folder: string): Promise<Date | null> {
   const names = (await readdir(folder).catch(() => [])).filter((n) => NAME.test(n)).sort();
   return names.length ? (await stat(join(folder, names[names.length - 1]))).mtime : null;
+}
+
+/** A backup as bytes, for downloading from the app. */
+export async function backupBytes(db: Db, password: string): Promise<Buffer> {
+  const folder = await mkdtemp(join(tmpdir(), 'billing-dl-'));
+  try {
+    return await readFile(await backup(db, folder, password));
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+export async function restoreBytes(db: Db, file: Buffer, password: string) {
+  const folder = await mkdtemp(join(tmpdir(), 'billing-up-'));
+  try {
+    const path = join(folder, 'upload.bbk');
+    await writeFile(path, file, { mode: 0o600 });
+    if (file.length < 48) throw new Error('This is not a backup file');
+    await restore(db, path, password);
+  } catch (error) {
+    throw new AppError((error as Error).message);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 /** Keeps the newest files and deletes older backups. */

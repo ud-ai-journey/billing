@@ -1,4 +1,4 @@
-# Going live: database and backups
+# Online app: hosting, database and backups
 
 ## 1. Create the database (you do this)
 
@@ -18,22 +18,23 @@ cp .env.example .env
 
 In `.env` set `DATABASE_URL`, `DATABASE_CA` (path to the certificate), `BACKUP_DIR` and `BACKUP_PASSWORD`. Never share this file.
 
-## 3. Create your boutique and start
+## 3. Create the administrator and start
 
 ```bash
-npm run create-boutique
+npm run create-admin
 ```
 
 ```bash
 npm start
 ```
 
-The tables are created automatically. Then fill in **Settings**: address, GSTIN, GST scheme and GST rates. Add the cashier there too. Demo data is never added to a hosted database.
+Tables are created automatically. Open `/#/admin`, sign in and **Add shop** for each customer. Each owner then signs
+in at the normal address and fills in Settings. No demo data is ever added to a hosted database.
 
 ## Backups
 
 - While the server runs, it saves one encrypted backup a day to `BACKUP_DIR` and keeps the last 30.
-- The Home page warns if backups are off or more than two days old.
+- A failed backup is printed in the server log as `BACKUP FAILED`. Watch for it.
 - `BACKUP_DIR` should be on a different machine or a synced drive from the database. If you host the app on a service that wipes its disk on restart, run `npm run backup` daily from another computer instead.
 - Without `BACKUP_PASSWORD` a backup cannot be opened. Store it separately.
 - Up to a day of sales can be lost when restoring from these. Provider point-in-time recovery narrows that.
@@ -58,10 +59,9 @@ npm run restore -- path/to/billing-file.bbk
 
 ## Where the app runs
 
-The app server should sit in the same region as the database, because saving one bill takes several round trips. To host it, set `HOST=0.0.0.0` and `NODE_ENV=production`, and put it behind HTTPS. This has not been deployed anywhere yet.
+Use the `Dockerfile` on any container host, in the same region as the database. Provide `DATABASE_URL` and put
+HTTPS in front. The image has not been built or deployed yet.
 
-## Before real sales
-
-- [ ] Accountant has approved the GST rates and a sample invoice
-- [ ] Printer and scanner tried at the counter
-- [ ] One backup checked with `backup:check`
+```bash
+docker build -t boutique-billing .
+```

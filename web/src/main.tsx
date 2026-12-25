@@ -1,85 +1,134 @@
-import { StrictMode, useEffect, useState, type FormEvent } from 'react';
+import '@fontsource-variable/plus-jakarta-sans';
+import {
+  BarChart3, CircleHelp, House, LogOut, Package, Receipt, Scissors, Settings as Cog, ShoppingBag, Users, type LucideIcon,
+} from 'lucide-react';
+import { Component, StrictMode, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, type Me } from './api.ts';
-import { Billing } from './Billing.tsx';
-import { Bills } from './Bills.tsx';
-import { Home } from './Home.tsx';
-import { Products } from './Products.tsx';
-import { Settings } from './Settings.tsx';
+import { api, go, has, useRoute, type Me } from './lib.ts';
+import { Admin } from './pages/Admin.tsx';
+import { BillPage, Bills, ReturnPage } from './pages/Bills.tsx';
+import { CustomerPage, Customers } from './pages/Customers.tsx';
+import { Help } from './pages/Help.tsx';
+import { Home } from './pages/Home.tsx';
+import { Products } from './pages/Products.tsx';
+import { Reports } from './pages/Reports.tsx';
+import { Sell } from './pages/Sell.tsx';
+import { Settings } from './pages/Settings.tsx';
+import { Stitching, StitchingPage } from './pages/Stitching.tsx';
+import { Setup, SignIn } from './pages/Welcome.tsx';
+import { Button, Toasts } from './ui.tsx';
 import './styles.css';
 
-function Landing({ signedIn }: { signedIn: () => Promise<void> }) {
-  const [login, setLogin] = useState({ username: '', password: '' });
-  const [error, setError] = useState('');
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setError('');
-    try {
-      await api('/sign-in', login);
-      await signedIn();
-    } catch (e) { setError((e as Error).message); }
-  }
-
-  return (
-    <main className="landing">
-      <div>
-        <h1>Boutique Billing</h1>
-        <p>Billing and stock for boutiques.</p>
-        <ul>
-          <li>Scan a barcode and bill in seconds</li>
-          <li>GST invoices</li>
-          <li>Customer history by mobile number</li>
-          <li>Stock that updates with every sale</li>
-        </ul>
+/** A broken screen shows a way back instead of a blank page. */
+class Safety extends Component<{ children: ReactNode }, { broken: boolean }> {
+  state = { broken: false };
+  static getDerivedStateFromError() { return { broken: true }; }
+  render() {
+    if (!this.state.broken) return this.props.children;
+    return (
+      <div className="page">
+        <h1>Something went wrong on this screen</h1>
+        <p>Your saved bills are safe.</p>
+        <div><Button onClick={() => { window.location.hash = ''; window.location.reload(); }}>Go to the start</Button></div>
       </div>
-      <form className="card" onSubmit={submit}>
-        <h2>Sign in</h2>
-        <label>Username<input required autoComplete="username" value={login.username} onChange={(e) => setLogin({ ...login, username: e.target.value })} /></label>
-        <label>Password<input required type="password" autoComplete="current-password" value={login.password} onChange={(e) => setLogin({ ...login, password: e.target.value })} /></label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button>Sign in</button>
-      </form>
-    </main>
-  );
+    );
+  }
 }
 
 function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
-  const [chosen, setTab] = useState('');
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [offline, setOffline] = useState('');
+  const route = useRoute();
 
-  const load = () => api<Me>('/me').then(setMe, () => setMe(null));
-  useEffect(() => { load(); }, []);
+  const load = useCallback(async () => {
+    try {
+      const status = await api<{ needsSetup: boolean }>('/status');
+      setOffline('');
+      setNeedsSetup(status.needsSetup);
+      if (status.needsSetup) return setMe(null);
+      setMe(await api<Me>('/me').catch(() => null));
+    } catch (e) { setOffline((e as Error).message); }
+  }, []);
 
+  useEffect(() => {
+    load();
+    const out = () => setMe(null);
+    window.addEventListener('signed-out', out);
+    return () => window.removeEventListener('signed-out', out);
+  }, [load]);
+
+  useEffect(() => {
+    if (me) document.documentElement.style.setProperty('--brand', me.shop.brand_color);
+    document.title = me ? me.shop.name : 'Boutique Billing';
+  }, [me]);
+  // Braces matter: newer browsers return a promise from scrollTo, which React would treat as a cleanup.
+  useEffect(() => { window.scrollTo(0, 0); }, [route.page, route.id]);
+
+  if (route.page === 'admin') return <Admin />;
+  if (offline) return <div className="page"><h1>Cannot connect</h1><p>{offline}</p><div><Button onClick={load}>Try again</Button></div></div>;
   if (me === undefined) return null;
-  if (!me) return <Landing signedIn={load} />;
+  // After setup the recovery code stays on screen until the owner moves on.
+  if (needsSetup) return <Setup done={() => { go('home'); load(); }} />;
+  if (!me) return <SignIn done={() => { go(''); load(); }} />;
 
   const owner = me.user.role === 'owner';
-  const tabs = owner ? ['Home', 'New bill', 'Bills', 'Products', 'Settings'] : ['New bill', 'Bills', 'Products'];
-  const tab = tabs.includes(chosen) ? chosen : tabs[0];
+  const nav: [page: string, label: string, icon: LucideIcon, show: boolean][] = [
+    ['sell', 'New sale', ShoppingBag, true],
+    ['home', 'Home', House, owner],
+    ['bills', 'Bills', Receipt, true],
+    ['products', 'Products', Package, true],
+    ['customers', 'Customers', Users, true],
+    ['stitching', 'Stitching', Scissors, has(me, 'stitching')],
+    ['reports', 'Reports', BarChart3, owner],
+    ['settings', owner ? 'Settings' : 'My account', Cog, true],
+    ['help', 'Help', CircleHelp, true],
+  ];
+  const allowed = new Set(nav.filter((n) => n[3]).map((n) => n[0]));
+  if (has(me, 'returns')) allowed.add('returns');
+  const fallback = owner ? 'home' : 'sell';
+  const page = allowed.has(route.page) ? route.page : fallback;
+  const lit = page === 'returns' ? 'bills' : page;
+  const id = page === route.page ? route.id : '';
+
+  const signOut = () => api('/sign-out', {}).finally(() => { go(''); setMe(null); });
 
   return (
     <div className="shell">
-      <nav className="no-print">
-        <div className="brand">{me.shop.name}</div>
-        {tabs.map((t) => (
-          <button key={t} className={t === tab ? 'tab active' : 'tab'} onClick={() => { setTab(t); load(); }}>{t}</button>
+      <nav className="sidebar" aria-label="Main">
+        <div className="brand">
+          {me.shop.logo ? <img className="logo" src={me.shop.logo} alt="" /> : <span className="logo"><ShoppingBag size={20} /></span>}
+          <span>{me.shop.name}</span>
+        </div>
+        {nav.filter((n) => n[3]).map(([p, label, Icon]) => (
+          <a key={p} href={`#/${p}`} className={`nav-item ${p === 'sell' ? 'sell-link' : ''} ${lit === p ? 'on' : ''}`} aria-current={lit === p ? 'page' : undefined}>
+            <Icon size={19} aria-hidden />{label}
+          </a>
         ))}
-        <div className="who">
-          {me.user.name}
-          <button className="tab" onClick={() => api('/sign-out', {}).finally(() => { setTab(''); setMe(null); })}>Sign out</button>
+        <div className="me">
+          <div><strong>{me.user.name}</strong><small>{me.user.role}</small></div>
+          <button type="button" className="back" aria-label="Sign out" title="Sign out" onClick={signOut}><LogOut size={17} /></button>
         </div>
       </nav>
-      <main>
-        {tab === 'Home' && <Home backup={me.backup} />}
-        {/* Billing stays mounted so a half-finished bill survives a tab change. */}
-        <div hidden={tab !== 'New bill'}><Billing me={me} active={tab === 'New bill'} /></div>
-        {tab === 'Bills' && <Bills me={me} />}
-        {tab === 'Products' && <Products me={me} />}
-        {tab === 'Settings' && <Settings me={me} reload={load} />}
+      <main style={{ minWidth: 0 }}>
+        <Safety key={`${page}/${id}`}>
+          {page === 'sell' ? <Sell me={me} /> : (
+            <div className="page">
+              {page === 'home' && <Home me={me} />}
+              {page === 'bills' && (id ? <BillPage me={me} id={id} /> : <Bills me={me} />)}
+              {page === 'returns' && <ReturnPage me={me} id={id} />}
+              {page === 'products' && <Products me={me} filterFromLink={id} />}
+              {page === 'customers' && (id ? <CustomerPage me={me} id={id} /> : <Customers />)}
+              {page === 'stitching' && (id ? <StitchingPage me={me} id={id} /> : <Stitching me={me} />)}
+              {page === 'reports' && <Reports me={me} />}
+              {page === 'settings' && <Settings me={me} tab={id} reload={load} />}
+              {page === 'help' && <Help me={me} />}
+            </div>
+          )}
+        </Safety>
       </main>
     </div>
   );
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><App /><Toasts /></StrictMode>);

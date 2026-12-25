@@ -88,7 +88,7 @@ test('billing flow, permissions and boutique isolation', async () => {
   assert.equal((await call('cashier', '/bills', sale(variantId, 100))).status, 409);
   assert.equal(await billCount(), 0);
   assert.equal(await stock(), 5);
-  assert.equal((await call('cashier', '/customers?mobile=987')).data.length, 0);
+  assert.equal((await call('cashier', '/customers/search?mobile=987')).data.length, 0);
 
   // Cashier discount limit is 5%.
   assert.equal((await call('cashier', '/bills', sale(variantId, 180000, { discountBp: 1000 }))).status, 403);
@@ -105,9 +105,9 @@ test('billing flow, permissions and boutique isolation', async () => {
   assert.equal(await stock(), 3);
 
   // Later changes do not alter the saved invoice.
-  const [saved] = (await call('cashier', '/customers?mobile=987')).data;
+  const [saved] = (await call('cashier', '/customers/search?mobile=987')).data;
   await call('cashier', `/customers/${saved.id}`, { name: 'Renamed' });
-  await call('owner', `/variants/${variantId}/price`, { price: 150000 });
+  await call('owner', `/variants/${variantId}`, { price: 150000 });
   const old = (await call('cashier', `/bills/${first.data.id}`)).data;
   assert.equal(old.customer.name, 'Test Customer');
   assert.equal(old.total, 200000);
@@ -124,7 +124,7 @@ test('billing flow, permissions and boutique isolation', async () => {
   assert.equal((await call('owner', `/bills/${first.data.id}/cancel`, { reason: 'Mistake' })).status, 200);
   assert.equal(await stock(), 5);
   assert.equal((await call('cashier', '/summary')).status, 403);
-  assert.equal((await call('owner', '/summary?period=today')).data.sales, 0); // cancelled bills do not count
+  assert.equal((await call('owner', '/summary')).data.sales, 0); // cancelled bills do not count
   assert.equal((await call('nobody', '/bills')).status, 401);
 
   // A customer from another state is charged IGST.
@@ -134,10 +134,10 @@ test('billing flow, permissions and boutique isolation', async () => {
   assert.equal(away.data.cgst + away.data.sgst, 0);
   assert.ok(away.data.igst > 0);
 
-  const today = (await call('owner', '/summary?period=today')).data;
+  const today = (await call('owner', '/summary')).data;
   assert.equal(today.sales, 300000);
   assert.equal(today.pieces, 2);
-  assert.equal((await call('other', '/summary?period=year')).data.sales, 0);
+  assert.equal((await call('other', '/summary?from=2020-01-01&to=2023-01-01')).data.sales, 0);
 
   // Bills are found by mobile number, serial or full invoice number.
   for (const q of ['912345', '9123456780', '2', away.data.invoice_no]) {
@@ -177,7 +177,7 @@ test('many requests at the same moment stay consistent', async () => {
   assert.equal(numbers.length, 13);
   assert.equal(numbers[12] - numbers[0], 12, 'invoice numbers have no gaps');
   assert.equal((await call('owner', `/variants?q=${created.data.variants[0].barcode}`)).data[0].stock, 100 - 13 * 2);
-  assert.equal((await call('owner', '/customers?mobile=9555555555')).data.length, 1);
+  assert.equal((await call('owner', '/customers/search?mobile=9555555555')).data.length, 1);
 });
 
 test('the provider web API roles get no access', async (t) => {

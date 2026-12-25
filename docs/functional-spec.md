@@ -1,5 +1,7 @@
 # Boutique Billing: Functional Spec (draft 0.1, 7 December 2026)
 
+> Early planning draft, kept for history. The app now covers all releases below; see [handover.md](handover.md).
+
 Based on the Requirements Summary v1.0 and the answers received since. Items marked **Assumed** are proposed defaults that still need approval.
 
 ## 1. Known facts

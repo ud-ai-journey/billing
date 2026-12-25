@@ -89,23 +89,26 @@ export async function restoreCopy(db: Db, folder: string): Promise<Record<string
   return counts;
 }
 
-/** Saves a copy at start, then every few minutes when something has changed. */
-export function scheduleCopies(db: Db, root: string, minutes = 10) {
+/** Saves a copy at start, then shortly after changes. Large shops are copied less often. */
+export function scheduleCopies(db: Db, root: string) {
   let changed = true;
   let running = false;
+  let notBefore = 0;
   const tick = async () => {
-    if (!changed || running) return;
+    if (!changed || running || Date.now() < notBefore) return;
     running = true;
     changed = false;
+    const started = Date.now();
     try {
       await writeCopy(db, root);
     } catch (error) {
       changed = true;
       console.error('COPY FAILED:', (error as Error).message);
     }
+    notBefore = Date.now() + (Date.now() - started) * 30;
     running = false;
   };
   void tick();
-  setInterval(tick, minutes * 60_000).unref();
+  setInterval(tick, 20_000).unref();
   return { markChanged: () => { changed = true; } };
 }

@@ -1,9 +1,20 @@
 import { createHash } from 'node:crypto';
 import { rows, type Tx } from '../db/db.ts';
-import { AppError, audit, int, ownerOnly, text, uuid, type User } from './common.ts';
+import { AppError, audit, int, money, oneOf, ownerOnly, shopOf, text, uuid, type User } from './common.ts';
 import { findOrCreateCustomer } from './customers.ts';
+import { financialYear, priceLine, totalBill, type Line, type TaxRule } from './gst.ts';
 import { recordSale } from './reports.ts';
-import { financialYear, priceLine, totalBill, type TaxRule } from './gst.ts';
+
+export type DraftLine = {
+  variantId: string | null;
+  stitchingOrderId: string | null;
+  description: string;
+  hsnCode: string;
+  quantity: number;
+  unitPrice: number;
+  cost: number;
+};
+export type PaymentInput = { method: 'cash' | 'upi' | 'card' | 'credit' | 'advance'; amount: number; reference: string };
 
 type Item = { variantId: string; quantity: number };
 
@@ -17,33 +28,40 @@ function readItems(value: unknown): Item[] {
   return [...merged].map(([variantId, quantity]) => ({ variantId, quantity }));
 }
 
-/** Prices a cart from the database. Used both for the on-screen total and for saving. */
-export async function quote(tx: Tx, user: User, input: any, customerState?: string) {
-  const items = readItems(input.items);
-  const [shop] = await rows<any>(tx, `select * from boutique where id = $1`, [user.boutiqueId]);
-  const discountBp = int(input.discountBp ?? 0, 'Discount', 0, 10000);
-  if (user.role !== 'owner' && discountBp > shop.cashier_discount_limit_bp) {
-    throw new AppError(`Your discount limit is ${shop.cashier_discount_limit_bp / 100}%`, 403);
-  }
-  const rules = await rows<TaxRule>(
-    tx,
-    `select hsn_code, max_unit_value::int as max_unit_value, rate_bp from tax_rule`,
-  );
-  const placeOfSupply = customerState ?? shop.state_code;
-  const lines = [];
+async function productLines(tx: Tx, items: Item[]): Promise<DraftLine[]> {
+  const lines: DraftLine[] = [];
   for (const item of items) {
     const [v] = await rows<any>(
       tx,
-      `select v.id, v.price::int as price, v.size, v.colour, p.name, p.hsn_code
+      `select v.id, v.price::int as price, v.cost::int as cost, v.size, v.colour, p.name, p.hsn_code
          from variant v join product p on p.id = v.product_id
         where v.id = $1 and v.active and p.active`,
       [item.variantId],
     );
     if (!v) throw new AppError('A product on this bill is no longer available', 404);
-    let priced;
+    lines.push({
+      variantId: v.id,
+      stitchingOrderId: null,
+      description: [v.name, v.size, v.colour].filter(Boolean).join(' / '),
+      hsnCode: v.hsn_code,
+      quantity: item.quantity,
+      unitPrice: v.price,
+      cost: v.cost,
+    });
+  }
+  return lines;
+}
+
+/** Applies discount and tax to lines. The single place bill money is calculated. */
+export async function priceLines(tx: Tx, shop: any, drafts: DraftLine[], discountBp: number, placeOfSupply: string) {
+  const rules = await rows<TaxRule>(
+    tx,
+    'select hsn_code, max_unit_value::int as max_unit_value, rate_bp from tax_rule',
+  );
+  const lines: (DraftLine & Line & { gross: number })[] = drafts.map((draft) => {
     try {
-      priced = priceLine(
-        { unitPrice: v.price, quantity: item.quantity, hsnCode: v.hsn_code },
+      const priced = priceLine(
+        { unitPrice: draft.unitPrice, quantity: draft.quantity, hsnCode: draft.hsnCode },
         {
           charged: shop.gst_scheme === 'regular',
           pricesIncludeGst: shop.prices_include_gst,
@@ -52,59 +70,72 @@ export async function quote(tx: Tx, user: User, input: any, customerState?: stri
           rules,
         },
       );
+      return { ...draft, ...priced, gross: draft.unitPrice * draft.quantity };
     } catch (error) {
-      throw new AppError((error as Error).message);
+      throw new AppError(`${(error as Error).message}. Add it in Settings → Tax rates.`);
     }
-    lines.push({
-      ...priced,
-      variantId: v.id as string,
-      description: [v.name, v.size, v.colour].filter(Boolean).join(' / '),
-      hsnCode: v.hsn_code as string,
-      quantity: item.quantity,
-      unitPrice: v.price as number,
-      gross: v.price * item.quantity,
-    });
-  }
-  return { shop, placeOfSupply, lines, totals: totalBill(lines) };
+  });
+  return { lines, totals: totalBill(lines) };
 }
 
-/** Saves bill, payments and stock together. Must run inside one transaction. */
-export async function completeBill(tx: Tx, user: User, input: any, now = new Date()) {
-  const requestKey = uuid(input.requestKey, 'Request key');
-  const requestHash = createHash('sha256')
-    .update(JSON.stringify([input.customer?.mobile, input.customer?.stateCode, input.items, input.discountBp ?? 0, input.payments]))
-    .digest('hex');
-  // A double press arriving at the same moment waits here for the first to finish.
+function discountFor(shop: any, user: User, value: unknown): number {
+  const discountBp = int(value ?? 0, 'Discount', 0, 10000);
+  if (user.role !== 'owner' && discountBp > shop.cashier_discount_limit_bp) {
+    throw new AppError(`You can give up to ${shop.cashier_discount_limit_bp / 100}% discount. Ask the owner for more.`, 403);
+  }
+  return discountBp;
+}
+
+/** Prices a cart for the on-screen total. */
+export async function quote(tx: Tx, user: User, input: any, customerState?: string) {
+  const shop = await shopOf(tx, user);
+  const drafts = await productLines(tx, readItems(input.items));
+  return priceLines(tx, shop, drafts, discountFor(shop, user, input.discountBp), customerState ?? shop.state_code);
+}
+
+function readPayments(value: unknown): PaymentInput[] {
+  if (!Array.isArray(value)) throw new AppError('Add a payment');
+  return value.map((p: any) => ({
+    method: oneOf(p?.method, ['cash', 'upi', 'card', 'credit'] as const, 'payment method'),
+    amount: int(p.amount, 'Payment amount', 1),
+    reference: text(p.reference, 'Reference', { required: false, max: 60 }),
+  }));
+}
+
+/** Returns the bill already saved for this request, if any. Holds a lock so a double press waits. */
+async function alreadySaved(tx: Tx, requestKey: string, requestHash: string) {
   await tx.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [requestKey]);
   const [done] = await rows<{ id: string; invoice_no: string; request_hash: string }>(
-    tx, `select id, invoice_no, request_hash from bill where request_key = $1`, [requestKey],
+    tx, 'select id, invoice_no, request_hash from bill where request_key = $1', [requestKey],
   );
-  if (done) {
-    if (done.request_hash !== requestHash) {
-      throw new AppError(`This sale was already saved as ${done.invoice_no}. Check Bills before billing again.`, 409);
-    }
-    return getBill(tx, done.id);
+  if (done && done.request_hash !== requestHash) {
+    throw new AppError(`This sale was already saved as ${done.invoice_no}. Check Bills before billing again.`, 409);
   }
+  return done?.id;
+}
 
-  const [{ state_code: shopState }] = await rows<{ state_code: string }>(
-    tx, `select state_code from boutique where id = $1`, [user.boutiqueId],
-  );
-  const customer = await findOrCreateCustomer(tx, user, input.customer, shopState);
-  const { shop, placeOfSupply, lines, totals } = await quote(tx, user, input, customer.state_code);
+export const hashRequest = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 
-  if (!Array.isArray(input.payments)) throw new AppError('Add a payment');
-  const payments = input.payments.map((p: any) => {
-    if (!['cash', 'upi', 'card'].includes(p?.method)) throw new AppError('Choose cash, UPI or card');
-    return {
-      method: p.method as string,
-      amount: int(p.amount, 'Payment amount', 1),
-      reference: text(p.reference, 'Reference', { required: false, max: 60 }),
-    };
-  });
-  const paid = payments.reduce((n: number, p: { amount: number }) => n + p.amount, 0);
-  if (paid !== totals.total) {
-    throw new AppError(`Payments must add up to ₹${(totals.total / 100).toFixed(2)}`, 409);
-  }
+/** Saves a priced bill with its number, lines, payments, stock and daily totals. Must run in one transaction. */
+export async function saveBill(
+  tx: Tx,
+  user: User,
+  args: {
+    shop: any;
+    customer: { id: string; name: string; mobile: string; address: string; state_code: string };
+    drafts: DraftLine[];
+    discountBp: number;
+    payments: PaymentInput[];
+    requestKey: string;
+    requestHash: string;
+    now?: Date;
+  },
+) {
+  const { shop, customer, payments, now = new Date() } = args;
+  const { lines, totals } = await priceLines(tx, shop, args.drafts, args.discountBp, customer.state_code);
+
+  const paid = payments.reduce((n, p) => n + p.amount, 0);
+  if (paid !== totals.total) throw new AppError(`Payments must add up to ${money(totals.total)}`, 409);
 
   const fy = financialYear(now);
   const [{ last_number }] = await rows<{ last_number: number }>(
@@ -116,38 +147,47 @@ export async function completeBill(tx: Tx, user: User, input: any, now = new Dat
   );
   const invoiceNo = `${shop.invoice_prefix}/${fy}/${String(last_number).padStart(5, '0')}`;
   if (invoiceNo.length > 16) throw new AppError('Invoice number is too long for GST. Shorten the invoice prefix in Settings.');
-  const seller = {
-    name: shop.name,
-    address: shop.address,
-    gstin: shop.gstin,
-    stateCode: shop.state_code,
-    scheme: shop.gst_scheme,
-  };
+
+  // Using a credit note reduces its balance. It must belong to the same customer.
+  for (const p of payments.filter((p) => p.method === 'credit')) {
+    const used = await rows(
+      tx,
+      `update return_note set credit_balance = credit_balance - $3
+        where note_no = $1 and customer_id = $2 and credit_balance >= $3 returning id`,
+      [p.reference, customer.id, p.amount],
+    );
+    if (!used.length) throw new AppError('That store credit is not available for this customer', 409);
+  }
 
   const [bill] = await rows<{ id: string }>(
     tx,
-    `insert into bill (boutique_id, invoice_no, financial_year, request_key, request_hash, customer_id, customer_snapshot,
-       seller_snapshot, subtotal, discount, taxable, cgst, sgst, igst, round_off, total, created_by, created_at)
+    `insert into bill (boutique_id, invoice_no, financial_year, request_key, request_hash, customer_id,
+       customer_snapshot, seller_snapshot, subtotal, discount, taxable, cgst, sgst, igst, round_off, total,
+       created_by, created_at)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) returning id`,
     [
-      user.boutiqueId, invoiceNo, fy, requestKey, requestHash, customer.id,
-      JSON.stringify({ name: customer.name, mobile: customer.mobile, address: customer.address, stateCode: placeOfSupply }),
-      JSON.stringify(seller),
+      user.boutiqueId, invoiceNo, fy, args.requestKey, args.requestHash, customer.id,
+      JSON.stringify({ name: customer.name, mobile: customer.mobile, address: customer.address, stateCode: customer.state_code }),
+      JSON.stringify({
+        name: shop.name, address: shop.address, phone: shop.phone, gstin: shop.gstin,
+        stateCode: shop.state_code, scheme: shop.gst_scheme, footer: shop.footer_note,
+      }),
       totals.subtotal, totals.discount, totals.taxable, totals.cgst, totals.sgst, totals.igst,
       totals.roundOff, totals.total, user.id, now.toISOString(),
     ],
   );
   for (const [i, l] of lines.entries()) {
     await tx.query(
-      `insert into bill_line (boutique_id, bill_id, line_no, variant_id, description, hsn_code, quantity,
-         unit_price, discount, taxable, rate_bp, cgst, sgst, igst, total)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-      [user.boutiqueId, bill.id, i + 1, l.variantId, l.description, l.hsnCode, l.quantity, l.unitPrice,
-        l.discount, l.taxable, l.rateBp, l.cgst, l.sgst, l.igst, l.total],
+      `insert into bill_line (boutique_id, bill_id, line_no, variant_id, stitching_order_id, description, hsn_code,
+         quantity, unit_price, cost, discount, taxable, rate_bp, cgst, sgst, igst, total)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+      [user.boutiqueId, bill.id, i + 1, l.variantId, l.stitchingOrderId, l.description, l.hsnCode, l.quantity,
+        l.unitPrice, l.cost, l.discount, l.taxable, l.rateBp, l.cgst, l.sgst, l.igst, l.total],
     );
   }
   // Same order every time, so two transactions cannot deadlock on stock rows.
-  for (const l of [...lines].sort((a, b) => a.variantId.localeCompare(b.variantId))) {
+  const goods = lines.filter((l) => l.variantId).sort((a, b) => a.variantId!.localeCompare(b.variantId!));
+  for (const l of goods) {
     await tx.query(
       `insert into stock_movement (boutique_id, variant_id, quantity_change, kind, reference_id, created_by)
        values ($1,$2,$3,'sale',$4,$5)`,
@@ -156,34 +196,66 @@ export async function completeBill(tx: Tx, user: User, input: any, now = new Dat
   }
   for (const p of payments) {
     await tx.query(
-      `insert into payment (boutique_id, bill_id, method, amount, reference) values ($1,$2,$3,$4,$5)`,
-      [user.boutiqueId, bill.id, p.method, p.amount, p.reference],
+      'insert into payment (boutique_id, bill_id, method, amount, reference, created_at) values ($1,$2,$3,$4,$5,$6)',
+      [user.boutiqueId, bill.id, p.method, p.amount, p.reference, now.toISOString()],
     );
   }
   await recordSale(tx, bill.id, 1);
-  return getBill(tx, bill.id);
+  return bill.id;
+}
+
+/** The counter sale. */
+export async function completeBill(tx: Tx, user: User, input: any, now = new Date()) {
+  const requestKey = uuid(input.requestKey, 'Request key');
+  const requestHash = hashRequest([
+    input.customer?.mobile, input.customer?.stateCode, input.items, input.discountBp ?? 0, input.payments,
+  ]);
+  const existing = await alreadySaved(tx, requestKey, requestHash);
+  if (existing) return getBill(tx, existing);
+
+  const shop = await shopOf(tx, user);
+  const customer = await findOrCreateCustomer(tx, user, input.customer, shop.state_code);
+  const id = await saveBill(tx, user, {
+    shop,
+    customer,
+    drafts: await productLines(tx, readItems(input.items)),
+    discountBp: discountFor(shop, user, input.discountBp),
+    payments: readPayments(input.payments),
+    requestKey,
+    requestHash,
+    now,
+  });
+  return getBill(tx, id);
 }
 
 export async function getBill(tx: Tx, id: string) {
   const [bill] = await rows<any>(
     tx,
-    `select id, invoice_no, status, customer_snapshot as customer, seller_snapshot as seller,
-            subtotal::int, discount::int, taxable::int, cgst::int, sgst::int, igst::int,
-            round_off::int, total::int, created_at
-       from bill where id = $1`,
+    `select b.id, b.invoice_no, b.status, b.customer_id, b.customer_snapshot as customer, b.seller_snapshot as seller,
+            b.subtotal::int, b.discount::int, b.taxable::int, b.cgst::int, b.sgst::int, b.igst::int,
+            b.round_off::int, b.total::int, b.created_at, u.name as cashier
+       from bill b join app_user u on u.id = b.created_by where b.id = $1`,
     [uuid(id, 'Bill')],
   );
   if (!bill) throw new AppError('Bill not found', 404);
   bill.lines = await rows(
     tx,
-    `select description, hsn_code, quantity, unit_price::int, discount::int, taxable::int, rate_bp,
-            cgst::int, sgst::int, igst::int, total::int
-       from bill_line where bill_id = $1 order by line_no`,
+    `select l.id, l.variant_id, l.description, l.hsn_code, l.quantity, l.unit_price::int, l.discount::int,
+            l.taxable::int, l.rate_bp, l.cgst::int, l.sgst::int, l.igst::int, l.total::int,
+            coalesce((select sum(r.quantity) from return_line r where r.bill_line_id = l.id), 0)::int as returned
+       from bill_line l where l.bill_id = $1 order by l.line_no`,
     [id],
   );
+  // Refunds for returns are shown with the returns, not as bill payments.
   bill.payments = await rows(
     tx,
-    `select direction, method, amount::int, reference from payment where bill_id = $1 order by created_at`,
+    `select direction, method, amount::int, reference from payment
+      where bill_id = $1 and return_id is null order by direction, created_at`,
+    [id],
+  );
+  bill.returns = await rows(
+    tx,
+    'select id, note_no, total::int, refund_method, created_at from return_note where bill_id = $1 order by created_at',
     [id],
   );
   return bill;
@@ -212,7 +284,8 @@ export async function listBills(tx: Tx, search = '', offset = 0) {
   return rows(
     tx,
     `select b.id, b.invoice_no, b.status, b.total::int as total, b.created_at,
-            b.customer_snapshot->>'name' as name, b.customer_snapshot->>'mobile' as mobile
+            b.customer_snapshot->>'name' as name, b.customer_snapshot->>'mobile' as mobile,
+            exists (select 1 from return_note r where r.bill_id = b.id) as has_return
        from bill b ${where} order by b.created_at desc limit $1 offset $2`,
     params,
   );
@@ -222,22 +295,36 @@ export async function cancelBill(tx: Tx, user: User, id: string, reason: unknown
   ownerOnly(user);
   const why = text(reason, 'Reason');
   const [bill] = await rows<{ status: string }>(
-    tx, `select status from bill where id = $1 for update`, [uuid(id, 'Bill')],
+    tx, 'select status from bill where id = $1 for update', [uuid(id, 'Bill')],
   );
   if (!bill) throw new AppError('Bill not found', 404);
   if (bill.status === 'cancelled') throw new AppError('This bill is already cancelled', 409);
+  if ((await rows(tx, 'select 1 from return_note where bill_id = $1', [id])).length) {
+    throw new AppError('Items from this bill were returned, so it cannot be cancelled', 409);
+  }
   await tx.query(`update bill set status = 'cancelled' where id = $1`, [id]);
   await tx.query(
     `insert into stock_movement (boutique_id, variant_id, quantity_change, kind, reference_id, reason, created_by)
      select boutique_id, variant_id, quantity, 'cancel', bill_id, $2, $3 from bill_line
-      where bill_id = $1 order by variant_id`,
+      where bill_id = $1 and variant_id is not null order by variant_id`,
     [id, why, user.id],
+  );
+  // Money goes back the way it came. Store credit is put back on its note.
+  // A stitching advance stays with the stitching order.
+  await tx.query(
+    `update return_note r set credit_balance = r.credit_balance + p.amount
+       from payment p, bill b
+      where p.bill_id = $1 and p.method = 'credit' and p.direction = 'in' and b.id = p.bill_id
+        and r.note_no = p.reference and r.customer_id = b.customer_id`,
+    [id],
   );
   await tx.query(
     `insert into payment (boutique_id, bill_id, direction, method, amount)
-     select boutique_id, bill_id, 'out', method, amount from payment where bill_id = $1 and direction = 'in'`,
+     select boutique_id, bill_id, 'out', method, amount from payment
+      where bill_id = $1 and direction = 'in' and method in ('cash', 'upi', 'card')`,
     [id],
   );
+  await tx.query(`update stitching_order set status = 'ready', bill_id = null where bill_id = $1`, [id]);
   await recordSale(tx, id, -1); // after stock, matching the order used when billing
   await audit(tx, user, 'bill', id, 'cancel', { status: 'completed' }, { status: 'cancelled', reason: why });
 }

@@ -8,3 +8,6 @@ backups/
 shop-data/
 .claude/settings.local.json
 .DS_Store
+desktop-build/
+release/
+data-demo/

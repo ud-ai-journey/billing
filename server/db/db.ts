@@ -1,7 +1,8 @@
 // One interface over two databases: a hosted Postgres server (DATABASE_URL),
 // or PGlite stored in a folder for trying the app on one computer.
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 
@@ -51,16 +52,19 @@ function postgres(connection: string): Db {
   };
 }
 
-/** Applies schema.sql once per version of the file. */
+/** Applies each file in migrations/ once, in name order. Never edit a released file; add a new one. */
 async function migrate(db: Db) {
-  const schema = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
-  const version = createHash('sha256').update(schema).digest('hex');
+  const folder = process.env.MIGRATIONS_DIR || fileURLToPath(new URL('./migrations', import.meta.url));
   await db.transaction(async (tx) => {
     await tx.query('select pg_advisory_xact_lock(727001)'); // one server upgrades at a time
-    await tx.exec('create table if not exists schema_applied (hash text primary key, applied_at timestamptz default now())');
-    if ((await tx.query('select 1 from schema_applied where hash = $1', [version])).rows.length) return;
-    await tx.exec(schema);
-    await tx.query('insert into schema_applied (hash) values ($1)', [version]);
+    await tx.exec('create table if not exists schema_migration (name text primary key, applied_at timestamptz default now())');
+    await tx.exec('alter table schema_migration enable row level security');
+    const done = new Set((await tx.query<{ name: string }>('select name from schema_migration')).rows.map((r) => r.name));
+    for (const name of readdirSync(folder).filter((f) => f.endsWith('.sql')).sort()) {
+      if (done.has(name)) continue;
+      await tx.exec(readFileSync(join(folder, name), 'utf8'));
+      await tx.query('insert into schema_migration (name) values ($1)', [name]);
+    }
   });
 }
 
